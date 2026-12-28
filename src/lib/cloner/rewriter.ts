@@ -8,6 +8,7 @@ import {
   renderPage,
   type InteractionCandidate,
   type RenderedPage,
+  type RuntimeAsset,
 } from './renderer'
 import {
   ASSET_BUDGET,
@@ -264,6 +265,7 @@ interface PageSource {
   rendered: boolean
   textLength: number
   title: string
+  runtimeAssets?: RuntimeAsset[]
 }
 
 interface PageScan {
@@ -466,6 +468,7 @@ async function acquirePages(opts: CloneOptions): Promise<AcquireResult> {
   let entryText = staticText
   let entryShot: Buffer | null = null
   let interactions: InteractionCandidate[] = []
+  let entryRuntimeAssets: RuntimeAsset[] = []
 
   if (needsBrowser) {
     onProgress(1, 'Rendering in headless Chromium (JS executed)…')
@@ -479,6 +482,7 @@ async function acquirePages(opts: CloneOptions): Promise<AcquireResult> {
       entryText = rp.textLength
       entryShot = rp.screenshot
       interactions = rp.interactions
+      entryRuntimeAssets = rp.runtimeAssets
 
       // -- auto-healing: /register-style URLs that render a 404 view -------
       if (looksLikeNotFound(rp.textSample) && rp.finalUrl) {
@@ -497,6 +501,7 @@ async function acquirePages(opts: CloneOptions): Promise<AcquireResult> {
           entryText = rootRender.textLength
           entryShot = rootRender.screenshot
           interactions = rootRender.interactions
+          entryRuntimeAssets = rootRender.runtimeAssets
         }
       }
     } else {
@@ -521,6 +526,7 @@ async function acquirePages(opts: CloneOptions): Promise<AcquireResult> {
     rendered,
     textLength: entryText,
     title: '',
+    runtimeAssets: entryRuntimeAssets,
   })
 
   // -- interaction states (browser only) ------------------------------------
@@ -641,6 +647,38 @@ export async function cloneSite(opts: CloneOptions): Promise<CloneResult> {
   // -- download all element assets ------------------------------------------
   await runPool(allTasks, 8, async (t) => { await store.get(t.url, t.type, entry.finalUrl) })
   if (store.truncated) warnings.push('Asset budget reached — some assets were skipped and remain remote URLs.')
+
+  // -- runtime-fetched resources (JS bundles, wasm, 3D models, fetch/XHR) ----
+  //    Captured by the headless renderer while the page executed. Kept at
+  //    their original URL pathnames so ES-module import graphs still resolve.
+  const runtimeFiles = new Map<string, Buffer>()   // local rel path -> bytes
+  const runtimePathMap = new Map<string, string>() // absolute URL -> local rel path
+  const TRACKING_HOST_RE =
+    /(doubleclick|googletagservices|googletagmanager|googleads|google-analytics|googleadservices|analytics\.google|volccdn|byteoversea|bytedance|hm\.baidu|\.baidu\.com|sensorsdata|clarity\.ms|facebook\.net|connect\.facebook)/i
+  try {
+    const entryOrigin = new URL(entry.finalUrl).origin
+    for (const source of sources) {
+      for (const ra of source.runtimeAssets ?? []) {
+        if (runtimePathMap.has(ra.url)) continue
+        let u: URL
+        try { u = new URL(ra.url) } catch { continue }
+        const ext = pickExt(ra.url, ra.contentType)
+        const isCode = ext === 'js' || ext === 'mjs' || ext === 'wasm' || ra.contentType.includes('wasm')
+        if (u.origin !== entryOrigin) {
+          // cross-origin: keep code-like payloads only; never tracking/SDK hosts
+          if (!isCode || TRACKING_HOST_RE.test(u.hostname)) continue
+        } else if (TRACKING_HOST_RE.test(u.hostname)) {
+          continue
+        }
+        let safePath = ''
+        try { safePath = decodeURIComponent(u.pathname).replace(/\\/g, '/') } catch { continue }
+        safePath = safePath.replace(/^\/+/, '')
+        if (!safePath || safePath.includes('..') || !/^[\w.@+-]+(\/[\w.@+-]+)*$/.test(safePath)) continue
+        if (!runtimeFiles.has(safePath)) runtimeFiles.set(safePath, ra.body)
+        runtimePathMap.set(ra.url, safePath)
+      }
+    }
+  } catch { /* runtime capture is best-effort */ }
 
   // -- link map for offline navigation between cloned pages -----------------
   onProgress(4, 'Rewriting URLs, analyzing stack & packaging…')
@@ -784,7 +822,12 @@ export async function cloneSite(opts: CloneOptions): Promise<CloneResult> {
       if (type === 'application/ld+json') return
       if (opts.keepScripts) {
         const abs = absolutize(source.finalUrl, $el.attr('src'))
-        if (abs) $el.attr('src', abs)
+        if (abs) {
+          // mirror mode: point at the locally captured file (module graph intact).
+          // single-file mode: keep the absolute URL — sibling files aren't inlined.
+          const local = mode === 'mirror' ? runtimePathMap.get(abs) : undefined
+          $el.attr('src', local ?? abs)
+        }
       } else {
         $el.remove()
       }
@@ -807,6 +850,9 @@ export async function cloneSite(opts: CloneOptions): Promise<CloneResult> {
   }
   for (const asset of store.downloaded.values()) {
     mirrorFiles.set(`assets/${asset.hash}.${asset.ext}`, asset.buffer)
+  }
+  for (const [rel, buf] of runtimeFiles.entries()) {
+    mirrorFiles.set(rel, buf)
   }
   for (const [url, css] of cssResults.entries()) {
     if (!css) continue
@@ -873,6 +919,19 @@ export async function cloneSite(opts: CloneOptions): Promise<CloneResult> {
       type: 'style',
       size: css.size,
       ext: 'css',
+      inlined: false,
+    })
+  }
+  for (const [url, local] of runtimePathMap.entries()) {
+    const buf = runtimeFiles.get(local)
+    counts.script += 1
+    try { domains.add(new URL(url).hostname) } catch { /* ignore */ }
+    assetsInfo.unshift({
+      url,
+      path: local,
+      type: 'script',
+      size: buf?.length ?? 0,
+      ext: local.split('.').pop() ?? 'js',
       inlined: false,
     })
   }

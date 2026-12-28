@@ -56,6 +56,44 @@ export interface InteractionCandidate {
   label: string
 }
 
+/** A network resource the page fetched at runtime (scripts, wasm, models, fetch/XHR data). */
+export interface RuntimeAsset {
+  url: string
+  contentType: string
+  body: Buffer
+}
+
+const RUNTIME_RESOURCE_TYPES = new Set(['script', 'fetch', 'xhr', 'font', 'other'])
+const RUNTIME_MAX_ASSET_BYTES = 24 * 1024 * 1024
+const RUNTIME_MAX_TOTAL_BYTES = 200 * 1024 * 1024
+
+/** Attach a response collector that records runtime-fetched resources (game code, wasm, 3D models…). */
+function collectRuntimeAssets(page: import('playwright-core').Page): RuntimeAsset[] {
+  const assets: RuntimeAsset[] = []
+  const seen = new Set<string>()
+  let total = 0
+  page.on('response', (resp) => {
+    void (async () => {
+      try {
+        const type = resp.request().resourceType()
+        if (!RUNTIME_RESOURCE_TYPES.has(type)) return
+        const url = resp.url()
+        if (!/^https?:/i.test(url) || seen.has(url)) return
+        if (resp.status() >= 300) return
+        const body = await resp.body().catch(() => null)
+        if (!body || body.length === 0 || body.length > RUNTIME_MAX_ASSET_BYTES) return
+        total += body.length
+        if (total > RUNTIME_MAX_TOTAL_BYTES) return
+        seen.add(url)
+        assets.push({ url, contentType: resp.headers()['content-type'] ?? '', body: Buffer.from(body) })
+      } catch {
+        /* individual response capture failures are non-fatal */
+      }
+    })()
+  })
+  return assets
+}
+
 export interface RenderedPage {
   html: string
   finalUrl: string
@@ -64,6 +102,7 @@ export interface RenderedPage {
   textSample: string
   screenshot: Buffer | null
   interactions: InteractionCandidate[]
+  runtimeAssets: RuntimeAsset[]
 }
 
 interface RenderOpts {
@@ -123,6 +162,7 @@ export async function renderPage(url: string, opts: RenderOpts = {}): Promise<Re
   const { settleMs = 2200, screenshot = true, timeoutMs = 45_000, discover = true } = opts
   const ctx = await newContext(browser)
   const page = await ctx.newPage()
+  const runtimeAssets = collectRuntimeAssets(page)
   try {
     const resp = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs })
     await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {})
@@ -140,6 +180,7 @@ export async function renderPage(url: string, opts: RenderOpts = {}): Promise<Re
       textSample,
       screenshot: shot ? Buffer.from(shot) : null,
       interactions,
+      runtimeAssets,
     }
   } catch {
     return null
@@ -190,6 +231,7 @@ export async function captureInteractionState(
       textSample,
       screenshot: shot ? Buffer.from(shot) : null,
       interactions: [],
+      runtimeAssets: [],
     }
   } catch {
     return null

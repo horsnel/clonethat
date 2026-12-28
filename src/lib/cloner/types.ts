@@ -109,8 +109,8 @@ export interface CloneOptions {
 
 export const ASSET_BUDGET = {
   maxAssets: 500,
-  maxTotalBytes: 80 * 1024 * 1024,
-  maxAssetBytes: 8 * 1024 * 1024,
+  maxTotalBytes: 160 * 1024 * 1024,
+  maxAssetBytes: 32 * 1024 * 1024,
   inlineCapBytes: 3 * 1024 * 1024,
 }
 
