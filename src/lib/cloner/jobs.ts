@@ -18,7 +18,7 @@ import { mkdir, readFile, readdir, writeFile, rm, rename } from 'fs/promises'
  *    (Phase 2 adds a QStash trigger so the job also RUNS serverlessly.)
  */
 
-export type JobKind = 'clone' | 'rebuild'
+export type JobKind = 'clone' | 'rebuild' | 'gallery'
 export type JobStatus = 'running' | 'done' | 'error'
 
 export interface JobState {
@@ -34,6 +34,8 @@ export interface JobState {
   error?: string
   /** clone jobs: id of the saved clone, for the client to open when done */
   cloneId?: string
+  /** gallery jobs: id of the persisted bundle, for the client to download when done */
+  galleryId?: string
   createdAt: number
   updatedAt: number
 }
@@ -204,7 +206,7 @@ export async function readJob(id: string): Promise<JobState | null> {
 
 export async function updateJob(
   id: string,
-  patch: Partial<Pick<JobState, 'step' | 'message' | 'status' | 'error' | 'cloneId'>>,
+  patch: Partial<Pick<JobState, 'step' | 'message' | 'status' | 'error' | 'cloneId' | 'galleryId'>>,
 ): Promise<void> {
   const job = await readJob(id)
   if (!job) return

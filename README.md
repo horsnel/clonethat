@@ -7,13 +7,32 @@ Product of **O.L.H.M.E.S**.
 ## Features
 
 - **Headless rendering** — a real Chromium engine executes scripts and captures the DOM exactly as users see it (SPAs, modals, dead URLs with auto-heal)
+- **Runtime code capture** — every JS bundle, ES-module import, wasm physics engine and 3D model the page fetches is recorded during render and mirrored at its original pathname, so captured apps/games run offline with their module graphs intact
 - **Interaction replay** — clicks Sign Up / Log In-style CTAs to capture hidden UI states as separate pages
-- **Multi-page crawl** — same-origin links, rewritten navigation, shared asset pool (400-asset / 60 MB budget)
+- **Multi-page crawl** — same-origin links, rewritten navigation, shared asset pool (500-asset / 160 MB budget)
+- **Gallery auto-clone** — point it at a template-gallery page and it discovers every template, clones each one, and packages a complete offline bundle (see below)
 - **Stack analysis** — 45+ technology signatures, palette extraction, font detection
 - **AI Rebuild** — batched, fidelity-scored LLM rewrite of the captured DOM into semantic Tailwind HTML + React TSX, with verbatim-text probes that prevent hallucinated copy
 - **Exports** — single-file HTML (assets inlined), full mirror ZIP with screenshots, rebuilt source
 - **Ephemeral by default** — clones are hard-deleted after 24h (`RETENTION_HOURS`)
 - **Guardrails** — consent gate, per-IP rate limits, SSRF-safe URL validation, always-JSON API responses
+
+## Gallery auto-clone (one command)
+
+Give it a gallery page URL; it does the whole job singlehandedly:
+
+```bash
+bun scripts/gallery-clone.ts "https://www.kimi.ai/inspiration?tab=game" --max 45 --out ./out
+```
+
+1. Renders the gallery in headless Chromium and scroll-sweeps it (virtualized grids included), harvesting template slugs
+2. Auto-detects the query param that opens each template's detail view, then extracts every template's live app URL, title and description from the preview iframe
+3. Clones each live URL with browser render + runtime asset capture
+4. Writes `games/<slug>/` (index.html + full source + README + `_about.json` with the original prompt), `zips/<slug>.zip`, and `catalog.md`
+
+Same pipeline over HTTP: `POST /api/gallery` `{ url, consent: true, maxTemplates }` → poll `/api/jobs/<id>` (job carries `galleryId` when done) → `GET /api/gallery/<galleryId>/download`.
+
+Tuning flags (all optional): `--item-param`, `--card-selector`, `--iframe-selector`, `--title-selector`, `--desc-selector`, `--slug-pattern` — defaults are generic and worked unmodified on a JS-rendered, virtualized gallery.
 
 ## Quickstart
 
